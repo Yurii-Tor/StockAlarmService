@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { TickerSearch } from '../components/TickerSearch';
 import { DraftForm } from '../components/DraftForm';
@@ -26,27 +26,29 @@ export function AddInvestment() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const draftRequestId = useRef(0);
 
   const loadDraft = useCallback(
     async (ref: string, nextIntent: 'watching' | 'open') => {
+      const requestId = ++draftRequestId.current;
       setLoading(true);
       setError(null);
       try {
-        setDraft(
-          await api.draftFromInstrument({
+        const nextDraft = await api.draftFromInstrument({
             instrumentRef: ref,
             intent: nextIntent,
             // The browser knows the device zone; the server owns the account
             // default. Sending it means a draft created while travelling
             // still records the zone the user is actually in.
             timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          }),
-        );
+          });
+        if (requestId === draftRequestId.current) setDraft(nextDraft);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Could not build the draft');
-        setDraft(null);
+        if (requestId === draftRequestId.current) {
+          setError(err instanceof Error ? err.message : 'Could not build the draft');
+        }
       } finally {
-        setLoading(false);
+        if (requestId === draftRequestId.current) setLoading(false);
       }
     },
     [],
@@ -68,6 +70,8 @@ export function AddInvestment() {
     try {
       await api.quote(instrumentRef, true);
       await loadDraft(instrumentRef, intent);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not refresh the quote');
     } finally {
       setRefreshing(false);
     }
@@ -93,6 +97,10 @@ export function AddInvestment() {
     }
   }
 
+  // Keep edits during a refresh of this listing, but never display or save a
+  // previous listing while the newly selected instrument is still loading.
+  const selectedDraft = draft?.investmentItemDraft.instrumentRef === instrumentRef ? draft : null;
+
   return (
     <main className="mx-auto max-w-2xl px-5 py-8">
       <header className="mb-6 flex items-center gap-3">
@@ -108,18 +116,22 @@ export function AddInvestment() {
 
       {!instrumentRef ? (
         <TickerSearch onSelect={select} autoFocus />
-      ) : loading ? (
+      ) : selectedDraft === null && loading ? (
         <p className="text-sm text-(--color-ink-muted)">Loading instrument…</p>
-      ) : error ? (
+      ) : selectedDraft === null && error ? (
         <div className="rounded-xl border border-(--color-border-subtle) p-4">
           <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
           <Link to="/add" onClick={() => setParams({})} className="mt-2 inline-block text-xs underline">
             Choose a different instrument
           </Link>
         </div>
-      ) : draft ? (
+      ) : selectedDraft ? (
+        <>
+        {loading ? <p className="mb-3 text-xs text-(--color-ink-muted)">Refreshing the draft…</p> : null}
+        {error ? <p className="mb-3 text-xs text-red-600 dark:text-red-400">{error}</p> : null}
         <DraftForm
-          draft={draft}
+          key={instrumentRef}
+          draft={selectedDraft}
           intent={intent}
           onIntentChange={setIntent}
           onRefreshQuote={refreshQuote}
@@ -129,6 +141,7 @@ export function AddInvestment() {
           fieldErrors={fieldErrors}
           saveError={saveError}
         />
+        </>
       ) : null}
     </main>
   );

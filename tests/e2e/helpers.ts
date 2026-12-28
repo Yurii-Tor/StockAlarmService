@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { basename, relative, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 
 /**
@@ -42,7 +41,23 @@ async function fetchWithRetry(
 }
 
 function wrangler(args: string[]): string {
-  return execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', ...args], {
+  const runId = process.env.STOCKALARM_LOCAL_ENV;
+  const persist = process.env.STOCKALARM_PERSIST_DIR;
+  if (!runId || !persist) {
+    throw new Error('E2E Wrangler commands require their isolated local environment and persistence directory.');
+  }
+  const tempRoot = resolve(tmpdir()) + sep;
+  const resolvedPersist = resolve(persist);
+  if (!resolvedPersist.startsWith(tempRoot) || !basename(resolvedPersist).startsWith('stockalarm-e2e-persist-')) {
+    throw new Error('Refusing Wrangler access outside this run’s temporary persistence directory.');
+  }
+  const isolatedArgs = [
+    ...args,
+    '--config', `.wrangler.dev-${runId}.json`,
+    '--env', runId,
+    '--persist-to', persist,
+  ];
+  return execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', ...isolatedArgs], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -62,30 +77,102 @@ function d1(sql: string): unknown[] {
 }
 
 /**
- * Removes every row the suite creates.
- *
- * One wrangler invocation, not one per table. Each spawn costs a couple of
- * seconds and a fresh connection to the dev server; ten of them before every
- * test was slow enough to knock the server over with ECONNRESET.
+ * Playwright starts a fresh, temporary persistence directory for every run.
+ * Keep the historical setup call as an assertion; do not clear tables or
+ * connect to the developer's persistent Wrangler state.
  */
-export function resetDatabase(): void {
-  const tables = [
-    'thesis_versions',
-    'theses',
-    'lots',
-    'investment_items',
-    'instruments',
-    'sessions',
-    'accounts',
-    'verifications',
-    'user_settings',
-    'users',
-  ];
+export function assertIsolatedDatabase(): void {
+  const runId = process.env.STOCKALARM_LOCAL_ENV;
+  const persist = process.env.STOCKALARM_PERSIST_DIR;
+  if (!runId || !persist || !/^[a-z0-9-]{3,40}$/.test(runId)) {
+    throw new Error('Playwright must provide its unique local environment and temporary persistence directory.');
+  }
+  const resolvedPersist = resolve(persist);
+  const tempRoot = resolve(tmpdir()) + sep;
+  const relativeTemp = relative(tempRoot, resolvedPersist);
+  if (relativeTemp.startsWith(`..${sep}`) || relativeTemp === '..' || !basename(resolvedPersist).startsWith('stockalarm-e2e-persist-')) {
+    throw new Error('The E2E suite will not use persistent developer data.');
+  }
+}
 
-  const file = join(mkdtempSync(join(tmpdir(), 'stockalarm-e2e-')), 'reset.sql');
-  writeFileSync(file, tables.map((t) => `delete from ${t};`).join(' '));
+export async function dispatcherTestAction<T>(baseURL: string, action: string, body?: unknown): Promise<T> {
+  const response = await fetchWithRetry(`${baseURL}/api/v1/__test/dispatcher/${encodeURIComponent(action)}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ADMIN_TOKEN}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!response.ok) throw new Error(`Dispatcher test action failed: ${response.status}`);
+  return await response.json() as T;
+}
 
-  wrangler(['d1', 'execute', 'stockalarm', '--local', '--file', file, '--json']);
+export function latestMagicLinkToken(): string {
+  const rows = d1('select identifier from verifications order by created_at desc limit 1') as Array<{ identifier: string }>;
+  const token = rows[0]?.identifier;
+  if (!token) throw new Error('No magic-link token was issued');
+  return token;
+}
+
+/** Retrieves the actual URL passed to the local mailer, without logging it. */
+export async function latestMagicLinkUrl(baseURL: string): Promise<string> {
+  const response = await fetchWithRetry(`${baseURL}/api/v1/__test/magic-link/consume`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+  });
+  if (!response.ok) throw new Error(`Magic-link capture failed: ${response.status}`);
+  const body = await response.json() as { url?: unknown };
+  if (typeof body.url !== 'string') throw new Error('The local mailer did not capture a magic-link URL.');
+  const url = new URL(body.url);
+  if (url.origin !== new URL(baseURL).origin) throw new Error('The captured magic link has an unexpected origin.');
+  return body.url;
+}
+
+interface CapturedEmailSignInMessage {
+  to: string;
+  subject: string;
+  text: string;
+  html?: string;
+}
+
+/** Reads one-shot synthetic mail only from the explicit isolated test-mode endpoint. */
+export async function consumeEmailSignInMessages(baseURL: string): Promise<CapturedEmailSignInMessage[]> {
+  const response = await fetchWithRetry(`${baseURL}/api/v1/__test/email-sign-in/consume`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+  });
+  if (!response.ok) throw new Error(`Email sign-in capture failed: ${response.status}`);
+  const body = await response.json() as { messages?: unknown };
+  if (!Array.isArray(body.messages)) throw new Error('The local mailer returned an invalid capture result.');
+  return body.messages as CapturedEmailSignInMessage[];
+}
+
+export async function latestEmailSignInMessage(baseURL: string): Promise<CapturedEmailSignInMessage> {
+  const messages = await consumeEmailSignInMessages(baseURL);
+  if (messages.length !== 1) throw new Error(`Expected one captured sign-in email, got ${messages.length}.`);
+  return messages[0]!;
+}
+
+/** Test fixture mutation stays within this run's temporary Wrangler database. */
+export function setEmailSignInLastSentAt(email: string, timestamp: number): void {
+  const literal = `'${email.replaceAll("'", "''")}'`;
+  d1(`UPDATE auth_email_signin_rate_limits SET last_sent_at = ${Math.trunc(timestamp)} WHERE key_hash = (
+    SELECT address_hash FROM auth_email_signin_challenges WHERE email = ${literal}
+    ORDER BY created_at DESC LIMIT 1
+  )`);
+}
+
+/** Test fixture mutation exercises the real verifier's expired-challenge path. */
+export function expireEmailSignInChallenge(email: string): void {
+  const literal = `'${email.replaceAll("'", "''")}'`;
+  d1(`UPDATE auth_email_signin_challenges SET expires_at = 0 WHERE id = (
+    SELECT id FROM auth_email_signin_challenges WHERE email = ${literal} AND status = 'active'
+    ORDER BY created_at DESC LIMIT 1
+  )`);
+}
+
+export function emailSignInChallengeStatuses(email: string): string[] {
+  const literal = `'${email.replaceAll("'", "''")}'`;
+  const rows = d1(`SELECT status FROM auth_email_signin_challenges WHERE email = ${literal}`) as Array<{ status: string }>;
+  return rows.map(({ status }) => status);
 }
 
 /** A fresh address per test, so accounts never collide without a full reset. */
@@ -122,23 +209,19 @@ export async function seedDirectory(baseURL: string): Promise<void> {
  *     the SPA shell. Without it this flow silently signed nobody in — in
  *     production as well as here.
  */
-export async function signIn(page: Page, email: string, baseURL: string): Promise<void> {
+export async function signIn(page: Page, email: string, baseURL: string, callbackURL = '/'): Promise<void> {
   const requested = await fetchWithRetry(`${baseURL}/api/v1/auth/sign-in/magic-link`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: baseURL },
-    body: JSON.stringify({ email, callbackURL: '/' }),
+    body: JSON.stringify({ email, callbackURL }),
   });
   if (!requested.ok) {
     throw new Error(`Magic link request failed: ${requested.status}`);
   }
 
-  const rows = d1(
-    `select identifier from verifications order by created_at desc limit 1`,
-  ) as Array<{ identifier: string }>;
-  const token = rows[0]?.identifier;
-  if (!token) throw new Error('No magic-link token was issued');
+  const token = latestMagicLinkToken();
 
-  await page.goto(`/api/v1/auth/magic-link/verify?token=${token}&callbackURL=/`, {
+  await page.goto(`/api/v1/auth/magic-link/verify?token=${encodeURIComponent(token)}&callbackURL=${encodeURIComponent(callbackURL)}`, {
     waitUntil: 'networkidle',
   });
 

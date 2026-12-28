@@ -5,7 +5,7 @@ import {
   isCacheFresh,
   REALTIME_MAX_AGE_SECONDS,
 } from '../../worker/src/domain/instruments/freshness';
-import { exchangeNameForMic } from '../../worker/src/domain/instruments/exchanges';
+import { exchangeNameForMic, priceVenueForMic } from '../../worker/src/domain/instruments/exchanges';
 import { buildDraft, type UserDefaults } from '../../worker/src/app/instruments/draft';
 import {
   baseSymbol,
@@ -129,6 +129,15 @@ describe('MIC to exchange name (OQ-14)', () => {
   it('names the major non-US venues it knows', () => {
     expect(exchangeNameForMic('XLON')).toBe('London Stock Exchange');
     expect(exchangeNameForMic('xetr')).toBe('Xetra');
+  });
+
+  it('returns price venues only for normalized Nasdaq and NYSE MICs', () => {
+    expect(priceVenueForMic(' xnas ')).toEqual({ mic: 'XNAS', exchange: 'NASDAQ' });
+    expect(priceVenueForMic('xnys')).toEqual({ mic: 'XNYS', exchange: 'NYSE' });
+    expect(priceVenueForMic('NASDAQ')).toBeNull();
+    expect(priceVenueForMic('XLON')).toBeNull();
+    expect(priceVenueForMic('')).toBeNull();
+    expect(priceVenueForMic(null)).toBeNull();
   });
 });
 

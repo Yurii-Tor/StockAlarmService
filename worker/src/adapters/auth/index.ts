@@ -1,6 +1,7 @@
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { magicLink } from 'better-auth/plugins';
+import { emailSignInPlugin, consumeCapturedEmailSignInMessagesForTest } from './email-signin';
 import type { Database } from '../db/client';
 import { schema } from '../db/client';
 import type { Mailer } from '../email/mailer';
@@ -23,6 +24,16 @@ export interface AuthEnv {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   APP_BASE_URL: string;
+  DISPATCHER_TEST_MODE?: string;
+}
+
+let capturedLocalMagicLinkUrl: string | null = null;
+
+/** Return and clear the most recent magic link in the isolated local test environment. */
+export function consumeCapturedMagicLinkUrlForTest(): string | null {
+  const url = capturedLocalMagicLinkUrl;
+  capturedLocalMagicLinkUrl = null;
+  return url;
 }
 
 /**
@@ -48,16 +59,32 @@ export function resolveBaseUrl(configured: string): string {
   return configured;
 }
 
-export function createAuth(db: Database, env: AuthEnv, mailer: Mailer) {
+export function createAuth(db: Database, env: AuthEnv, mailer: Mailer, database: D1Database) {
   const googleConfigured = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
   const baseURL = resolveBaseUrl(env.APP_BASE_URL);
+  const loginErrorURL = new URL('/login', baseURL).toString();
+  const secret = env.BETTER_AUTH_SECRET ?? 'dev-only-insecure-secret-do-not-deploy';
 
   return betterAuth({
     baseURL,
     basePath: '/api/v1/auth',
 
+    // A missing or unreadable OAuth state has no stored per-flow error URL.
+    // Keep Better Auth's fallback on the app so the user can start again.
+    onAPIError: { errorURL: loginErrorURL },
+
+    // Better Auth may include OAuth state, code-verifier, or query values in
+    // error objects. Keep its high-level message, but never forward arguments.
+    logger: {
+      log(level, message) {
+        console[level](message === 'Failed to parse state'
+          ? '[Better Auth] OAuth callback state verification failed'
+          : message);
+      },
+    },
+
     trustedOrigins: [baseURL],
-    secret: env.BETTER_AUTH_SECRET ?? 'dev-only-insecure-secret-do-not-deploy',
+    secret,
 
     database: drizzleAdapter(db, {
       provider: 'sqlite',
@@ -116,13 +143,62 @@ export function createAuth(db: Database, env: AuthEnv, mailer: Mailer) {
               'If you did not request it, you can ignore this email.',
             ].join('\n'),
           });
+          if (env.DISPATCHER_TEST_MODE === 'true') capturedLocalMagicLinkUrl = url;
         },
+      }),
+      emailSignInPlugin({
+        database,
+        baseURL,
+        secret,
+        mailer,
+        captureForTest: env.DISPATCHER_TEST_MODE === 'true',
       }),
     ],
   });
 }
 
+export { consumeCapturedEmailSignInMessagesForTest };
+
 export type Auth = ReturnType<typeof createAuth>;
+
+/**
+ * Better Auth's sign-out endpoint clears the browser cookie even when its
+ * session-store deletion throws. Confirm the durable session is gone before
+ * returning that success response to the browser. The request still passes
+ * through Better Auth first, so its origin and CSRF checks remain authoritative.
+ */
+export async function handleAuthRequest(auth: Auth, request: Request): Promise<Response> {
+  const response = await auth.handler(request);
+  const url = new URL(request.url);
+  if (request.method !== 'POST' || !url.pathname.endsWith('/auth/sign-out') || !response.ok) {
+    return response;
+  }
+
+  try {
+    const activeSession = await auth.api.getSession({
+      headers: request.headers,
+      query: { disableCookieCache: true, disableRefresh: true },
+    });
+    if (!activeSession?.session) return response;
+  } catch {
+    // A failed authoritative read means revocation cannot be confirmed.
+    // Return a fresh response so Better Auth's cookie-clearing header is not
+    // sent; the user can retry with the current session still available.
+  }
+
+  return new Response(JSON.stringify({
+    type: 'about:blank',
+    title: 'Sign out not confirmed',
+    status: 503,
+    detail: 'The server could not confirm that this session ended. It may still be active; try again.',
+  }), {
+    status: 503,
+    headers: {
+      'cache-control': 'no-store',
+      'content-type': 'application/problem+json',
+    },
+  });
+}
 
 /** Which sign-in methods are actually usable, for the diagnostics surface. */
 export function describeAuthMethods(env: AuthEnv, mailer: Mailer) {
@@ -137,7 +213,7 @@ export function describeAuthMethods(env: AuthEnv, mailer: Mailer) {
        * of deliverability; it only rules out the console fallback, where
        * links are printed to the log and reach nobody.
        */
-      transportConfigured: mailer.name !== 'console',
+      transportConfigured: mailer.name === 'resend',
     },
     google: { available: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) },
     apple: { available: false, reason: 'Requires a paid Apple Developer account (OQ-1)' },

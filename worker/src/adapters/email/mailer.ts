@@ -17,7 +17,27 @@ export interface EmailMessage {
 
 export interface Mailer {
   readonly name: string;
-  send(message: EmailMessage): Promise<void>;
+  send(message: EmailMessage, options?: MailSendOptions): Promise<MailResult>;
+}
+
+export interface MailSendOptions {
+  idempotencyKey?: string;
+  attempt?: number;
+}
+
+export interface MailResult {
+  provider: string;
+  providerMessageId: string | null;
+}
+
+export class MailerError extends Error {
+  constructor(
+    readonly code: string,
+    readonly retryable: boolean,
+    readonly uncertain: boolean,
+  ) {
+    super(code);
+  }
 }
 
 /**
@@ -30,10 +50,10 @@ export interface Mailer {
 export class ConsoleMailer implements Mailer {
   readonly name = 'console';
 
-  async send(message: EmailMessage): Promise<void> {
-    console.log(
-      `[email:console] to=${message.to} subject=${JSON.stringify(message.subject)}\n${message.text}`,
-    );
+  async send(): Promise<MailResult> {
+    // Do not log recipients, magic-link tokens, reminder URLs, or strategy text.
+    console.log(JSON.stringify({ event: 'email_captured_locally' }));
+    return { provider: 'console', providerMessageId: null };
   }
 }
 
@@ -45,28 +65,61 @@ export class ResendMailer implements Mailer {
     private readonly from: string,
   ) {}
 
-  async send(message: EmailMessage): Promise<void> {
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${this.apiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: this.from,
-        to: [message.to],
-        subject: message.subject,
-        text: message.text,
-        ...(message.html ? { html: message.html } : {}),
-      }),
-    });
+  async send(message: EmailMessage, options: MailSendOptions = {}): Promise<MailResult> {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${this.apiKey}`,
+      'content-type': 'application/json',
+    };
+    if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
+
+    let response: Response;
+    try {
+      response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          from: this.from,
+          to: [message.to],
+          subject: message.subject,
+          text: message.text,
+          ...(message.html ? { html: message.html } : {}),
+        }),
+      });
+    } catch {
+      throw new MailerError('network_error', true, true);
+    }
 
     if (!response.ok) {
-      // Fail loudly. A swallowed error here means users cannot sign in and
-      // nothing in the system says so.
-      const body = await response.text().catch(() => '<unreadable>');
-      throw new Error(`Resend rejected the message (${response.status}): ${body}`);
+      const payload = await response.json().catch(() => null) as { name?: string } | null;
+      const code = payload?.name === 'invalid_idempotent_request'
+        ? 'idempotency_payload_mismatch'
+        : payload?.name === 'concurrent_idempotent_requests'
+          ? 'idempotency_request_in_progress'
+          : `resend_http_${response.status}`;
+      const retryable = response.status === 429 || response.status >= 500 || code === 'idempotency_request_in_progress';
+      throw new MailerError(code, retryable, false);
     }
+
+    const payload = await response.json().catch(() => null) as { id?: string } | null;
+    return { provider: 'resend', providerMessageId: payload?.id ?? null };
+  }
+}
+
+/** Deterministic transport for workerd retry tests; never makes a network call. */
+export class FakeMailer implements Mailer {
+  readonly name = 'fake';
+
+  constructor(private readonly failAttempts: number) {}
+
+  async send(_message: EmailMessage, options: MailSendOptions = {}): Promise<MailResult> {
+    const attempt = options.attempt ?? 0;
+    if (attempt > 0 && attempt <= this.failAttempts) {
+      throw new MailerError('fake_temporary_failure', true, true);
+    }
+    return {
+      provider: 'fake',
+      providerMessageId: options.idempotencyKey ? `fake-${options.idempotencyKey}` : null,
+    };
   }
 }
 
@@ -81,12 +134,19 @@ export class ResendMailer implements Mailer {
  */
 export function createMailer(env: {
   EMAIL_TRANSPORT?: string;
+  EMAIL_FAKE_FAIL_ATTEMPTS?: string;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
 }): Mailer {
   const transport = env.EMAIL_TRANSPORT ?? 'auto';
 
   if (transport === 'console') return new ConsoleMailer();
+
+  if (transport === 'fake') {
+    const parsed = Number(env.EMAIL_FAKE_FAIL_ATTEMPTS ?? 0);
+    const failAttempts = Number.isFinite(parsed) ? Math.max(0, Math.min(parsed, 10)) : 0;
+    return new FakeMailer(failAttempts);
+  }
 
   if (transport === 'resend' && !env.RESEND_API_KEY) {
     // Explicitly asking for Resend without a key is a misconfiguration, not

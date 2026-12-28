@@ -1,6 +1,6 @@
 {
   "name": "@stockalarm/web",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@stockalarm/shared": "1.0.0",
+    "@js-temporal/polyfill": "^0.5.1",
     "@tanstack/react-query": "^5.102.8",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",

@@ -44,6 +44,21 @@ export function exchangeNameForMic(mic: string | null | undefined): string | nul
   return MIC_TO_NAME[mic.toUpperCase()] ?? mic.toUpperCase();
 }
 
+export type PriceVenue = Readonly<{
+  mic: 'XNAS' | 'XNYS';
+  exchange: 'NASDAQ' | 'NYSE';
+}>;
+
+/** Returns a canonical price venue only for the supported authoritative MICs. */
+export function priceVenueForMic(mic: string | null | undefined): PriceVenue | null {
+  const normalizedMic = mic?.trim().toUpperCase();
+  if (normalizedMic !== 'XNAS' && normalizedMic !== 'XNYS') return null;
+
+  const exchange = exchangeNameForMic(normalizedMic);
+  if (exchange !== 'NASDAQ' && exchange !== 'NYSE') return null;
+  return { mic: normalizedMic, exchange };
+}
+
 export function isKnownMic(mic: string): boolean {
   return mic.toUpperCase() in MIC_TO_NAME;
 }

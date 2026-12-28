@@ -1,6 +1,7 @@
 import { isValidTimeZone } from '../../domain/time/format';
 import type { ResolvedInstrument } from '../instruments/search';
 import type { CreateItemCommand, NewLot } from '../ports/portfolio-repository';
+import { MAX_THESIS_LENGTH } from '@stockalarm/shared';
 
 /**
  * Validates and assembles a create-item command (§C.1, §C.2, FR-045).
@@ -31,7 +32,7 @@ export interface CreateItemInput {
     quantity?: string;
     entryPrice?: string;
     fees?: string;
-    boughtAt?: number;
+    boughtAt?: unknown;
     brokerName?: string | null;
     entryPriceSource?: string;
     quoteAsOf?: number | null;
@@ -48,12 +49,26 @@ export type CreateItemResult =
 /** Plain decimal, optionally signed. Rejects `1e5`, `NaN`, `1,5`, empty. */
 const DECIMAL = /^-?\d+(\.\d+)?$/;
 
+function decimalCoefficient(value: string): bigint {
+  const negative = value.startsWith('-');
+  const digits = (negative ? value.slice(1) : value).replace('.', '');
+  const coefficient = BigInt(digits);
+  return negative ? -coefficient : coefficient;
+}
+
 function isPositive(value: string): boolean {
-  return DECIMAL.test(value) && Number(value) > 0;
+  return DECIMAL.test(value) && decimalCoefficient(value) > 0n;
 }
 
 function isNonNegative(value: string): boolean {
-  return DECIMAL.test(value) && Number(value) >= 0;
+  return DECIMAL.test(value) && decimalCoefficient(value) >= 0n;
+}
+
+const MAX_EPOCH_MILLISECONDS = 8_640_000_000_000_000;
+
+function isSupportedEpochMilliseconds(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) &&
+    Math.abs(value) <= MAX_EPOCH_MILLISECONDS;
 }
 
 export function buildCreateItemCommand(
@@ -141,6 +156,15 @@ export function buildCreateItemCommand(
     const entryPrice = (raw.entryPrice ?? '').trim();
     const fees = (raw.fees ?? '0').trim() || '0';
 
+    const suppliedBoughtAt = Object.prototype.hasOwnProperty.call(raw, 'boughtAt');
+    const boughtAt = suppliedBoughtAt ? raw.boughtAt : now;
+    if (suppliedBoughtAt && !isSupportedEpochMilliseconds(boughtAt)) {
+      errors.push({
+        field: 'lot.boughtAt',
+        message: 'Choose a valid purchase date and time.',
+      });
+    }
+
     // §C.1: quantity is the one field the system genuinely cannot know.
     if (!isPositive(quantity)) {
       errors.push({ field: 'lot.quantity', message: 'Quantity must be a positive number.' });
@@ -154,7 +178,7 @@ export function buildCreateItemCommand(
 
     if (errors.length === 0) {
       lot = {
-        boughtAt: raw.boughtAt ?? now,
+        boughtAt: boughtAt as number,
         quantity,
         entryPrice,
         currency,
@@ -170,7 +194,11 @@ export function buildCreateItemCommand(
 
   if (errors.length > 0) return { ok: false, errors };
 
-  const thesisBody = input.thesis?.body?.trim();
+  const thesisBody = input.thesis?.body;
+  if (thesisBody && thesisBody.length > MAX_THESIS_LENGTH) {
+    errors.push({ field: 'thesis.body', message: `Strategy text must be ${MAX_THESIS_LENGTH} characters or fewer.` });
+  }
+  if (errors.length > 0) return { ok: false, errors };
 
   return {
     ok: true,
@@ -188,7 +216,7 @@ export function buildCreateItemCommand(
         createdAt: now,
       },
       lot,
-      thesisBody: thesisBody ? thesisBody : null,
+      thesisBody: thesisBody && thesisBody.trim() ? thesisBody : null,
       thesisTemplateId: input.thesis?.templateId ?? null,
     },
   };

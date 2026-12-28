@@ -18,6 +18,9 @@ import { defineConfig, devices } from '@playwright/test';
 
 const PORT = 4321;
 const BASE_URL = `http://localhost:${PORT}`;
+if (!process.env.STOCKALARM_LOCAL_ENV || !process.env.STOCKALARM_PERSIST_DIR) {
+  throw new Error('Run browser tests with `npm run test:e2e` so this suite gets a private temporary Wrangler store.');
+}
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -33,21 +36,52 @@ export default defineConfig({
     baseURL: BASE_URL,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    // Mobile-first: the product is meant to be opened from a phone home
-    // screen (ADR-0005), so that is the viewport under test.
-    ...devices['iPhone 13'],
   },
+
+  projects: [
+    {
+      name: 'mobile-chromium',
+      use: { ...devices['iPhone 13'], browserName: 'chromium' },
+    },
+    {
+      name: 'mobile-webkit-forms',
+      testMatch: '**/f006-mobile-forms.spec.ts',
+      use: { ...devices['iPhone 13'], browserName: 'webkit', timezoneId: 'America/Los_Angeles', serviceWorkers: 'block' },
+    },
+    {
+      name: 'desktop-chromium-sign-out',
+      testMatch: '**/sign-out.spec.ts',
+      use: { ...devices['Desktop Chrome'], browserName: 'chromium' },
+    },
+    {
+      name: 'desktop-chromium-auth',
+      testMatch: '**/auth-recovery.spec.ts',
+      use: { ...devices['Desktop Chrome'], browserName: 'chromium' },
+    },
+    {
+      name: 'mobile-webkit-auth',
+      testMatch: '**/auth-recovery.spec.ts',
+      use: { ...devices['iPhone 13'], browserName: 'webkit', trace: 'off' },
+    },
+    {
+      name: 'chromium-bfcache-sign-out',
+      testMatch: '**/sign-out-bfcache.spec.ts',
+      use: {
+        ...devices['Desktop Chrome'],
+        browserName: 'chromium',
+        launchOptions: { ignoreDefaultArgs: ['--disable-back-forward-cache'] },
+      },
+    },
+  ],
 
   webServer: {
     // Builds the SPA first: wrangler serves web/dist, so a stale bundle would
     // silently test the previous UI.
-    // Uses the generated dev config, which has `routes` removed so wrangler
-    // stops substituting the production host for the one the browser is on.
-    command:
-      `npm run build && node scripts/dev-config.mjs && ` +
-      `npx wrangler dev --config .wrangler.dev.json --port ${PORT} --local --ip 127.0.0.1`,
+    // The wrapper generates a unique safe Wrangler environment, uses a fresh
+    // temporary persistence directory, and never reuses a developer server.
+    command: `npm run build --workspace web && node scripts/run-dev.mjs`,
     url: `${BASE_URL}/api/v1/health/live`,
-    reuseExistingServer: !process.env['CI'],
+    reuseExistingServer: false,
     // workerd cold start plus the Vite build.
     timeout: 180_000,
     stdout: 'pipe',

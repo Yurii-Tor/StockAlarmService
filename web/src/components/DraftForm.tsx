@@ -1,7 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CreateItemBody, DraftResponse } from '../api/types';
 import { FreshnessBadge, PriceLine, QuoteProvenance } from './FreshnessBadge';
 import { instrumentSubtitle } from '../lib/format';
+import { decimalValuesEqual, normalizeDecimalInput } from '../lib/decimal-input';
+import { localDateTimeInputForInstant, resolveLocalDateTime } from '../lib/zoned-date-time';
+import { MAX_THESIS_LENGTH } from '@stockalarm/shared';
 
 /**
  * The quick-add form (§C.1).
@@ -70,10 +73,102 @@ export function DraftForm({
   const [entryPrice, setEntryPrice] = useState(lot?.entryPrice ?? '');
   const [fees, setFees] = useState(lot?.fees ?? '0');
   const [broker, setBroker] = useState(lot?.brokerName ?? '');
+  const [boughtAt, setBoughtAt] = useState(() =>
+    lot ? localDateTimeInputForInstant(lot.boughtAt, item.timezone) : '',
+  );
   const [thesis, setThesis] = useState('');
+  const [showFormErrors, setShowFormErrors] = useState(false);
+  const [dateNotice, setDateNotice] = useState<string | null>(null);
+  const touchedLotFields = useRef({ entryPrice: false, fees: false, broker: false, boughtAt: false });
+
+  // Intent and quote refreshes update the server proposal without unmounting
+  // this form. Refresh an untouched field's default while retaining edits.
+  useEffect(() => {
+    if (!touchedLotFields.current.entryPrice) setEntryPrice(lot?.entryPrice ?? '');
+    if (!touchedLotFields.current.fees) setFees(lot?.fees ?? '0');
+    if (!touchedLotFields.current.broker) setBroker(lot?.brokerName ?? '');
+    if (lot && !touchedLotFields.current.boughtAt) {
+      setBoughtAt(localDateTimeInputForInstant(lot.boughtAt, item.timezone));
+    }
+  }, [item.timezone, lot?.boughtAt, lot?.entryPrice, lot?.fees, lot?.brokerName]);
 
   const quantityMissing = intent === 'open' && quantity.trim() === '';
   const priceMissing = intent === 'open' && entryPrice.trim() === '';
+  const quantityResult = normalizeDecimalInput(quantity, { positive: true });
+  const entryPriceResult = normalizeDecimalInput(entryPrice);
+  const feesResult = normalizeDecimalInput(fees.trim() ? fees : '0');
+  const quantityError = fieldErrors['lot.quantity'] ??
+    (showFormErrors && !quantityMissing && !quantityResult.ok ? quantityResult.error : undefined);
+  const entryPriceError = fieldErrors['lot.entryPrice'] ??
+    (showFormErrors && !priceMissing && !entryPriceResult.ok ? entryPriceResult.error : undefined);
+  const feesError = fieldErrors['lot.fees'] ??
+    (showFormErrors && !feesResult.ok ? feesResult.error : undefined);
+  let localBoughtAtError: string | undefined;
+  if (showFormErrors) {
+    if (!boughtAt.trim()) {
+      localBoughtAtError = 'Choose a purchase date and time.';
+    } else {
+      try {
+        resolveLocalDateTime(boughtAt, item.timezone);
+      } catch {
+        localBoughtAtError = 'Enter a valid purchase date and time.';
+      }
+    }
+  }
+  const boughtAtError = fieldErrors['lot.boughtAt'] ?? localBoughtAtError;
+
+  function saveDraft() {
+    setShowFormErrors(true);
+    if (intent === 'open') {
+      let resolvedPurchase: ReturnType<typeof resolveLocalDateTime> | null = null;
+      try {
+        if (boughtAt.trim()) resolvedPurchase = resolveLocalDateTime(boughtAt, item.timezone);
+      } catch {
+        // The native control supplies a plain local value. Keep validation at
+        // this boundary in case a browser or stale draft supplies something else.
+      }
+
+      if (!quantityResult.ok || !entryPriceResult.ok || !feesResult.ok || !resolvedPurchase) return;
+
+      if (resolvedPurchase.adjustedForGap) {
+        setBoughtAt(resolvedPurchase.localDateTime);
+        setDateNotice(`This time falls in a clock-change gap and was moved forward to ${resolvedPurchase.localDateTime.replace('T', ' ')} (${item.timezone}).`);
+      } else {
+        setDateNotice(null);
+      }
+
+      const normalizedPrice = entryPriceResult.value;
+      onSave({
+        instrumentRef: item.instrumentRef,
+        intent,
+        timezone: item.timezone,
+        lot: {
+          quantity: quantityResult.value,
+          entryPrice: normalizedPrice,
+          fees: feesResult.value,
+          boughtAt: resolvedPurchase.epochMilliseconds,
+          brokerName: broker.trim() || null,
+          // Separator spelling does not change whether a quote-prefilled
+          // value is still the same execution price.
+          entryPriceSource:
+            lot?.entryPriceSource === 'latest_quote' && lot.entryPrice !== null &&
+            decimalValuesEqual(normalizedPrice, lot.entryPrice)
+              ? lot.entryPriceSource
+              : 'manual',
+          quoteAsOf: lot?.quoteAsOf ? Date.parse(lot.quoteAsOf) : null,
+        },
+        ...(thesis.trim() ? { thesis: { body: thesis } } : {}),
+      });
+      return;
+    }
+
+    onSave({
+      instrumentRef: item.instrumentRef,
+      intent,
+      timezone: item.timezone,
+      ...(thesis.trim() ? { thesis: { body: thesis } } : {}),
+    });
+  }
 
   return (
     <div className="space-y-6">
@@ -162,25 +257,28 @@ export function DraftForm({
         <section data-testid="purchase-section" className="space-y-3">
           <h3 className="text-sm font-medium">Purchase</h3>
 
-          <Field label="Quantity (required)">
+          <Field label="Quantity (required)" hint="Use a comma or dot for decimals. A single separator always means decimals.">
             <input
               data-testid="quantity"
               className={inputClass}
               inputMode="decimal"
               value={quantity}
+              aria-required="true"
+              aria-invalid={Boolean(quantityError)}
+              aria-describedby={quantityError ? 'quantity-error' : undefined}
               onChange={(e) => setQuantity(e.target.value)}
               placeholder="How many?"
-              aria-required="true"
             />
+            {quantityError ? <span id="quantity-error" role="alert" className="mt-1 block text-[11px] text-red-600 dark:text-red-400">{quantityError}</span> : null}
           </Field>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field
               label="Entry price"
               hint={
-                lot.entryPriceSource === 'latest_quote'
-                  ? 'Prefilled from the latest quote — correct it to your actual fill.'
-                  : 'No quote was available, so enter what you paid.'
+                `${lot.entryPriceSource === 'latest_quote'
+                  ? 'Prefilled from the latest quote — correct it to your actual fill. '
+                  : 'No quote was available, so enter what you paid. '}Use a comma or dot for decimals. A single separator always means decimals.`
               }
             >
               <input
@@ -188,36 +286,65 @@ export function DraftForm({
                 className={`${inputClass} tnum`}
                 inputMode="decimal"
                 value={entryPrice}
-                onChange={(e) => setEntryPrice(e.target.value)}
+                aria-invalid={Boolean(entryPriceError)}
+                aria-describedby={entryPriceError ? 'entry-price-error' : undefined}
+                onChange={(e) => {
+                  touchedLotFields.current.entryPrice = true;
+                  setEntryPrice(e.target.value);
+                }}
               />
+              {entryPriceError ? <span id="entry-price-error" role="alert" className="mt-1 block text-[11px] text-red-600 dark:text-red-400">{entryPriceError}</span> : null}
             </Field>
 
-            <Field label="Fees">
+            <Field label="Fees" hint="Use a comma or dot for decimals. A single separator always means decimals.">
               <input
                 data-testid="fees"
                 className={`${inputClass} tnum`}
                 inputMode="decimal"
                 value={fees}
-                onChange={(e) => setFees(e.target.value)}
+                aria-invalid={Boolean(feesError)}
+                aria-describedby={feesError ? 'fees-error' : undefined}
+                onChange={(e) => {
+                  touchedLotFields.current.fees = true;
+                  setFees(e.target.value);
+                }}
               />
+              {feesError ? <span id="fees-error" role="alert" className="mt-1 block text-[11px] text-red-600 dark:text-red-400">{feesError}</span> : null}
             </Field>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Bought at">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field
+              label="Purchase date and time"
+              hint={`Local time in ${item.timezone}. Clock-change gaps move forward; repeated times use the earlier instant.`}
+            >
               <input
                 data-testid="bought-at"
+                type="datetime-local"
+                step={60}
+                required
                 className={inputClass}
-                readOnly
-                value={new Date(lot.boughtAt).toLocaleString()}
+                value={boughtAt}
+                aria-invalid={Boolean(boughtAtError)}
+                aria-describedby={boughtAtError ? 'bought-at-error' : undefined}
+                onChange={(e) => {
+                  touchedLotFields.current.boughtAt = true;
+                  setBoughtAt(e.target.value);
+                  setDateNotice(null);
+                }}
               />
+              {boughtAtError ? <span id="bought-at-error" role="alert" className="mt-1 block text-[11px] text-red-600 dark:text-red-400">{boughtAtError}</span> : null}
+              {dateNotice ? <span role="status" className="mt-1 block text-[11px] text-(--color-ink-muted)">{dateNotice}</span> : null}
             </Field>
             <Field label="Broker">
               <input
                 data-testid="broker"
                 className={inputClass}
                 value={broker}
-                onChange={(e) => setBroker(e.target.value)}
+                onChange={(e) => {
+                  touchedLotFields.current.broker = true;
+                  setBroker(e.target.value);
+                }}
                 placeholder="Optional"
               />
             </Field>
@@ -243,6 +370,9 @@ export function DraftForm({
             onChange={(e) => setThesis(e.target.value)}
             placeholder="What do you expect, and what would prove you wrong?"
           />
+          <span className={`mt-1 block text-[11px] ${thesis.length > MAX_THESIS_LENGTH ? 'text-red-600 dark:text-red-400' : 'text-(--color-ink-muted)'}`}>
+            {thesis.length.toLocaleString()} / {MAX_THESIS_LENGTH.toLocaleString()} characters
+          </span>
         </Field>
 
         {/* §D.1: creating an item must never require a review date or a
@@ -258,32 +388,8 @@ export function DraftForm({
         <button
           type="button"
           data-testid="save"
-          disabled={quantityMissing || priceMissing || saving}
-          onClick={() =>
-            onSave({
-              instrumentRef: item.instrumentRef,
-              intent,
-              timezone: item.timezone,
-              ...(intent === 'open'
-                ? {
-                    lot: {
-                      quantity: quantity.trim(),
-                      entryPrice: entryPrice.trim(),
-                      fees: fees.trim() || '0',
-                      brokerName: broker.trim() || null,
-                      // Provenance travels with the value: if the user left
-                      // the prefilled quote untouched, say so (FR-043).
-                      entryPriceSource:
-                        lot && entryPrice.trim() === (lot.entryPrice ?? '')
-                          ? lot.entryPriceSource
-                          : 'manual',
-                      quoteAsOf: lot?.quoteAsOf ? Date.parse(lot.quoteAsOf) : null,
-                    },
-                  }
-                : {}),
-              ...(thesis.trim() ? { thesis: { body: thesis.trim() } } : {}),
-            })
-          }
+          disabled={quantityMissing || priceMissing || saving || thesis.length > MAX_THESIS_LENGTH}
+          onClick={saveDraft}
           className="w-full rounded-xl bg-(--color-accent) px-4 py-3 text-sm font-semibold text-white disabled:opacity-40"
         >
           {saving ? 'Saving…' : 'Save'}
@@ -294,7 +400,7 @@ export function DraftForm({
             {saveError}
           </p>
         ) : null}
-        {Object.entries(fieldErrors).map(([field, message]) => (
+        {Object.entries(fieldErrors).filter(([field]) => !['lot.quantity', 'lot.entryPrice', 'lot.fees', 'lot.boughtAt'].includes(field)).map(([field, message]) => (
           <p key={field} className="mt-1 text-center text-xs text-red-600 dark:text-red-400">
             {message}
           </p>
@@ -306,6 +412,11 @@ export function DraftForm({
               : quantityMissing
                 ? 'Quantity is required — everything else is filled in.'
                 : 'Entry price is required because no quote was available.'}
+          </p>
+        ) : null}
+        {thesis.length > MAX_THESIS_LENGTH ? (
+          <p className="mt-2 text-center text-xs text-red-600 dark:text-red-400">
+            Keep the strategy at or below {MAX_THESIS_LENGTH.toLocaleString()} characters.
           </p>
         ) : null}
       </section>

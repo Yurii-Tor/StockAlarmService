@@ -57,14 +57,9 @@
     ]
   },
 
-  // Only the nightly sync is registered, because it is the only handler that
-  // does anything. The dispatch tick (Phase 5) and quote refresh (Phase 9)
-  // are stubs; registering them early cost 1,728 invocations a day to run two
-  // empty functions, and put a per-minute Worker on an account whose D1 write
-  // budget is shared. Re-add each one WITH the phase that implements it.
-  "triggers": {
-    "crons": ["0 3 * * *"]
-  },
+  // An omitted triggers block leaves previously deployed schedules unchanged.
+  // Explicitly clear the old directory cron; DispatcherDO owns all timed work.
+  "triggers": { "crons": [] },
 
   // Single origin for the app, the API and the service worker (ADR-0004).
   // iOS web push additionally requires this to be real HTTPS (ADR-0005).
@@ -76,7 +71,12 @@
     "APP_BASE_URL": "https://stockalarm.torproduction.com",
     // "auto" uses Finnhub when FINNHUB_API_KEY is set, else the
     // deterministic fake. Set "fake" to force fixtures.
-    "MARKET_DATA_PROVIDER": "auto"
+    "MARKET_DATA_PROVIDER": "auto",
+    // T002 stays fail-closed until a supported provider entitlement is proven.
+    "DAILY_PRICE_DATA_PROVIDER": "disabled",
+    "PRICE_EVENTS_LIVE_ENABLED": "false",
+    "PRICE_EVENTS_SPLIT_COVERAGE_VERIFIED": "false",
+    "PRICE_EVENTS_DISPLAY_RIGHTS_VERIFIED": "false"
   },
 
   "observability": { "enabled": true }

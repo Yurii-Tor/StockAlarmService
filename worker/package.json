@@ -1,7 +1,10 @@
 {
   "name": "@stockalarm/worker",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "main": "src/index.ts"
+  "main": "src/index.ts",
+  "dependencies": {
+    "@stockalarm/shared": "1.0.0"
+  }
 }

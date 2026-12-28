@@ -32,7 +32,7 @@ The addendum's own text is preserved verbatim and unedited in `01-addendum-sourc
 | # | Decision | Consequence |
 |---|---|---|
 | 1 | Client is a **web app / PWA**, not a native iOS app | [D] §C.1, §D.2 and §E.2 describe iOS screens; they become web screens. Every §I criterion stays demonstrable |
-| 2 | Hosting is **Cloudflare Workers free tier** | [D] §E.1's "PostgreSQL-backed" becomes D1 (SQLite). See ADR-0001 |
+| 2 | Hosting is **Cloudflare Workers** | [D] Account and portfolio records use D1 (SQLite); T001 reminder execution uses the stable SQLite-backed DispatcherDO. See ADR-0001 and ADR-0008 |
 | 3 | Push is **OneSignal Web Push**, not APNs | [D] §E.1. See ADR-0005 and §7.4 for what this costs on iOS |
 | 4 | Email is **Resend** (HTTP API) | Workers cannot open SMTP sockets |
 | 5 | Market data is **Finnhub** behind a provider port | [A §B] requires a "configured market-data provider" — the port is the requirement, Finnhub is the first adapter |
@@ -355,7 +355,7 @@ Notify me
 
 Collapsing *unset* and *empty* into one value makes FR-072 and acceptance criterion 7 mutually unsatisfiable.
 
-**FR-078** [R] A review plan stores the **wall-clock local time and IANA zone** the user meant, not only a UTC instant. Recurrence advances the local date and re-resolves against the zone, so a 09:00 reminder stays at 09:00 across a DST transition.
+**FR-078** [R] A review plan stores the **wall-clock local time and IANA zone** the user meant, not only a UTC instant. Recurrence advances the local date and re-resolves against the zone, so a 09:00 reminder stays at 09:00 across a DST transition. T001 implements one-shot plans only; recurrence is not integrated.
 
 **FR-079** [R] Every occurrence of a plan is **materialized as a record**, whether or not it notifies. Silent plans have occurrences; that is what the dashboard and calendar display, and what "overdue" is computed from.
 
@@ -369,7 +369,14 @@ Collapsing *unset* and *empty* into one value makes FR-072 and acceptance criter
 |---|---|---|
 | Push | Timely phone notification | OneSignal Web Push [D — spec says APNs] |
 | Email | To the user's **verified** address | Resend, behind a provider abstraction [D — spec says a transactional provider behind an abstraction; the abstraction requirement is preserved] |
-| In-app inbox | Durable event history and fallback | D1-backed records [D — spec says PostgreSQL] |
+| In-app inbox | Durable event history and fallback | DispatcherDO SQLite records for T001 [D — storage boundary in ADR-0008] |
+
+**T001 implementation boundary:** D1 remains authoritative for users, saved items/lots,
+email verification, and append-only thesis versions. The stable `DispatcherDO` owns T001
+review plans, immutable snapshots, occurrences, completion, inbox events, email delivery
+state, preferences, and item tombstones. These two stores have separate recovery. The
+legacy D1 reminder/occurrence/notification tables remain schema scaffolding and are not a
+second active copy. See [ADR-0008](adr/0008-dispatcher-do-reminders-and-alarms.md).
 
 **FR-081** The interface must admit future channels — Telegram, Discord, Slack, web push, SMS — **without changing domain logic**.
 
@@ -447,6 +454,12 @@ Open the app to read your original thesis, review what changed, and decide the n
 6. dispatch Push and Email **independently** through channel-specific workers;
 7. apply quiet-hours policy **without losing the event**;
 8. **record every provider response and final delivery state**.
+
+For T001, the stable DispatcherDO performs this work from its single nearest-work alarm;
+there is no periodic reminder cron or browser polling. Its SQLite transaction couples
+rule/outbox changes with the next alarm. Provider calls happen outside that transaction.
+This replaces the earlier D1 scan/cron execution proposal for one-shot time reviews;
+push and quiet-hours work remain future scope (ADR-0008).
 
 **FR-0A1** [A §F.4] An occurrence has **exactly one** notification event, enforced by a **unique deduplication key** — a storage constraint, not an application convention.
 

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { resetDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
+import { assertIsolatedDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
 
 /**
  * Acceptance criterion 2, plus §B.2's absolute rule about the word "current".
@@ -11,9 +11,9 @@ import { resetDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
  */
 test.describe('AC-02: selection prefills the draft', () => {
   test.beforeAll(async ({ baseURL }) => {
-    // Once per file: the reset and the directory refresh are both idempotent,
-    // and per-user scoping keeps tests from seeing each other's items.
-    resetDatabase();
+    // Each run has a new temporary Worker store; unique users keep this file's
+    // cases independent while the shared directory is seeded once.
+    assertIsolatedDatabase();
     await seedDirectory(baseURL!);
   });
 

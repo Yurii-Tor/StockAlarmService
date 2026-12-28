@@ -10,7 +10,7 @@ Status is one of: **Confirmed** (user decided), **Proposed** (default applied, r
 |---|---|---|---|
 | ASM-001 | **Authentication is magic link + Google OAuth.** The addendum never mentions auth in any section, yet presupposes users, accounts, per-user settings and a "verified account email address" (§E.3). Magic link doubles as the email-verification mechanism §E.3 already requires — one mechanism, two requirements. | Everything | Confirmed |
 | ASM-002 | **Client is a web app / PWA, not native iOS.** §C.1, §D.2 and §E.2 describe phone screens; the development machine is Windows and Swift cannot be built or tested on it. | All UI | Confirmed |
-| ASM-003 | **Storage is Cloudflare D1 (SQLite), not PostgreSQL.** §E.1 names PostgreSQL. Forced by the free-tier hosting decision. See ADR-0001 for every consequence. | Data model | Confirmed |
+| ASM-003 | **D1 (SQLite) stores accounts, saved items/lots, and thesis versions; the stable SQLite-backed DispatcherDO stores T001 reminder execution state.** §E.1 names PostgreSQL; implementation boundaries are recorded in ADR-0001 and ADR-0008. | Data model and scheduler | Confirmed |
 | ASM-004 | **Push is OneSignal Web Push, not APNs.** User instruction. §E.1 and §H.2 name APNs. | Push channel | Confirmed |
 | ASM-005 | **Email is Resend.** §E.1 says "transactional email provider via a provider abstraction" without naming one. Workers cannot open SMTP sockets, so an HTTP API is required. | Email channel | Confirmed |
 | ASM-006 | **Market data is Finnhub**, behind a provider port with a deterministic fake for tests. §B says "the configured market-data provider" without naming one. | Instruments | Confirmed |
@@ -52,7 +52,7 @@ These fill the hole left by the missing base specification. Each is inferred fro
 | ASM-034 | An instrument is referenced as **`provider:symbol`** (`finnhub:MSFT`), not by a stored row id. | §G.2 specifies `instrumentId`, but no row exists until the user saves. Deviation recorded here rather than faked with a synthetic id. | **Deviation from §G.2** |
 | ASM-030 | **D1 bills index and FTS shadow writes as rows written.** One instrument insert costs **6** billable rows, not 1 (1 table + 3 index entries + ~2 FTS5). Every row-write estimate must be multiplied by index count plus FTS fan-out. | Getting this wrong caused a real outage on 2026-09-05 — see §E. Any new index on a hot-write table raises the multiplier. | **Confirmed by measurement** |
 | ASM-031 | **The D1 write limit is enforced per ACCOUNT, not per database.** This project shares one 100k/day budget with every other Worker and database on the account. | A bulk job here can take unrelated projects offline, and did. Bulk writes must be self-capping rather than trusting the job to be small. | **Confirmed by incident** |
-| ASM-029 | Delivery is **at-least-once**, bounded by a pre-incremented attempt counter. Exactly-once is not attempted. | Honesty about a real limit; documented rather than hidden | Proposed |
+| ASM-029 | Delivery is **at-least-once**, bounded by a pre-incremented attempt counter. T001 reuses one Resend idempotency key and immutable payload during its 24-hour provider window; a later manual retry can duplicate. Exactly-once mailbox delivery is not claimed. | Honesty about provider and recovery limits | Proposed |
 
 ## D. Open questions
 

@@ -16,10 +16,40 @@ declare global {
       GOOGLE_CLIENT_SECRET?: string;
       RESEND_API_KEY?: string;
       EMAIL_TRANSPORT?: string;
+      EMAIL_FAKE_FAIL_ATTEMPTS?: string;
+      /** Test harness only; enables isolated DispatcherDO inspection/reset endpoints. */
+      DISPATCHER_TEST_MODE?: string;
       /** Enables the operator endpoints. Unset means they 404. */
       ADMIN_TOKEN?: string;
       EMAIL_FROM?: string;
       FINNHUB_API_KEY?: string;
+      /** Alpha Vantage key for raw daily OHLCV and corporate-action history. */
+      ALPHA_VANTAGE_API_KEY?: string;
+      /** Alpaca market-data credentials. Add as Worker secrets only after review. */
+      ALPACA_API_KEY_ID?: string;
+      ALPACA_API_SECRET_KEY?: string;
+      /** Selects the account identity endpoint used to verify Alpaca asset metadata. */
+      ALPACA_TRADING_ENV?: string;
+      /** Optional Twelve Data fallback key; selection still requires independent plan, coverage, rights, and credit gates. */
+      TWELVE_DATA_API_KEY?: string;
+      /** Daily price provider is disabled by default; fake is test-only. */
+      DAILY_PRICE_DATA_PROVIDER?: string;
+      PRICE_EVENTS_LIVE_ENABLED?: string;
+      PRICE_EVENTS_SPLIT_COVERAGE_VERIFIED?: string;
+      PRICE_EVENTS_DISPLAY_RIGHTS_VERIFIED?: string;
+      /** Explicit, owner-only gate for using Alpaca SIP as an Alpha Vantage fallback. */
+      PRICE_EVENTS_ALPACA_FALLBACK_ENABLED?: string;
+      PRICE_EVENTS_ALPACA_SPLIT_COVERAGE_VERIFIED?: string;
+      PRICE_EVENTS_ALPACA_DISPLAY_RIGHTS_VERIFIED?: string;
+      PRICE_EVENTS_TWELVE_DATA_FALLBACK_ENABLED?: string;
+      PRICE_EVENTS_TWELVE_DATA_SPLIT_COVERAGE_VERIFIED?: string;
+      PRICE_EVENTS_TWELVE_DATA_DISPLAY_RIGHTS_VERIFIED?: string;
+      PRICE_EVENTS_TWELVE_DATA_CREDIT_BUDGET_VERIFIED?: string;
+      PRICE_EVENTS_FINNHUB_FALLBACK_ENABLED?: string;
+      PRICE_EVENTS_FINNHUB_RAW_DAILY_VERIFIED?: string;
+      PRICE_EVENTS_FINNHUB_SPLIT_COVERAGE_VERIFIED?: string;
+      /** Immutable live-price allowlist: resolve this from the owner's existing verified account at deployment. */
+      PRICE_EVENTS_OWNER_USER_ID?: string;
       ONESIGNAL_APP_ID?: string;
       ONESIGNAL_REST_API_KEY?: string;
     }

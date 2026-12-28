@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { resetDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
+import { assertIsolatedDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
 
 /**
  * FR-054: a thesis revision never overwrites the previous one.
@@ -10,7 +10,7 @@ import { resetDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
  */
 test.describe('thesis versioning', () => {
   test('keeps the original version readable after a revision', async ({ page, baseURL }) => {
-    resetDatabase();
+    assertIsolatedDatabase();
     await seedDirectory(baseURL!);
     await signIn(page, uniqueEmail('thesis'), baseURL!);
 

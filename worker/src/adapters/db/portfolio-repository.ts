@@ -368,7 +368,7 @@ export class D1PortfolioRepository implements PortfolioRepository {
 
     const thesis = await this.db
       .prepare(
-        `select v.version_no, v.body, (
+        `select v.id, v.version_no, v.body, (
            select count(*) from thesis_versions where thesis_id = t.id
          ) as version_count
          from theses t
@@ -376,7 +376,7 @@ export class D1PortfolioRepository implements PortfolioRepository {
          where t.investment_item_id = ?1`,
       )
       .bind(itemId)
-      .first<{ version_no: number; body: string; version_count: number }>();
+      .first<{ id: string; version_no: number; body: string; version_count: number }>();
 
     return {
       ...summary,
@@ -395,6 +395,7 @@ export class D1PortfolioRepository implements PortfolioRepository {
       ),
       thesis: thesis
         ? {
+            currentVersionId: thesis.id,
             currentVersionNo: thesis.version_no,
             body: thesis.body,
             versionCount: thesis.version_count,
@@ -409,7 +410,7 @@ export class D1PortfolioRepository implements PortfolioRepository {
     body: string,
     changeSummary: string | null,
     now: number,
-  ): Promise<{ versionNo: number } | null> {
+  ): Promise<{ versionId: string; versionNo: number } | null> {
     const owned = await this.db
       .prepare(
         `select id from investment_items where id = ?1 and user_id = ?2 and deleted_at is null`,
@@ -459,13 +460,13 @@ export class D1PortfolioRepository implements PortfolioRepository {
         .bind(versionId, now, thesis.id),
     ]);
 
-    return { versionNo };
+    return { versionId, versionNo };
   }
 
   async listThesisVersions(userId: string, itemId: string): Promise<ThesisVersionRecord[]> {
     const { results } = await this.db
       .prepare(
-        `select v.version_no, v.body, v.change_summary, v.created_at
+        `select v.id, v.version_no, v.body, v.change_summary, v.created_at
          from thesis_versions v
          join theses t on t.id = v.thesis_id
          join investment_items i on i.id = t.investment_item_id
@@ -473,14 +474,43 @@ export class D1PortfolioRepository implements PortfolioRepository {
          order by v.version_no desc`,
       )
       .bind(itemId, userId)
-      .all<{ version_no: number; body: string; change_summary: string | null; created_at: number }>();
+      .all<{ id: string; version_no: number; body: string; change_summary: string | null; created_at: number }>();
 
     return results.map((r) => ({
+      id: r.id,
       versionNo: r.version_no,
       body: r.body,
       changeSummary: r.change_summary,
       createdAt: r.created_at,
     }));
+  }
+
+  async getThesisVersion(
+    userId: string,
+    itemId: string,
+    versionId: string,
+  ): Promise<ThesisVersionRecord | null> {
+    const row = await this.db
+      .prepare(
+        `select v.id, v.version_no, v.body, v.change_summary, v.created_at
+         from thesis_versions v
+         join theses t on t.id = v.thesis_id
+         join investment_items i on i.id = t.investment_item_id
+         where i.id = ?1 and i.user_id = ?2 and i.deleted_at is null and v.id = ?3
+         limit 1`,
+      )
+      .bind(itemId, userId, versionId)
+      .first<{ id: string; version_no: number; body: string; change_summary: string | null; created_at: number }>();
+
+    return row
+      ? {
+          id: row.id,
+          versionNo: row.version_no,
+          body: row.body,
+          changeSummary: row.change_summary,
+          createdAt: row.created_at,
+        }
+      : null;
   }
 
   async softDeleteItem(userId: string, itemId: string, now: number): Promise<boolean> {
@@ -494,6 +524,15 @@ export class D1PortfolioRepository implements PortfolioRepository {
       .bind(now, itemId, userId)
       .run();
 
-    return (result.meta.changes ?? 0) > 0;
+    if ((result.meta.changes ?? 0) > 0) return true;
+
+    // A concurrent delete may have committed after the route's ownership
+    // check. Keep DELETE idempotent for the same owner so scheduler
+    // tombstones and the portfolio row converge after a retried request.
+    const existing = await this.db
+      .prepare('select id from investment_items where id = ?1 and user_id = ?2 limit 1')
+      .bind(itemId, userId)
+      .first<{ id: string }>();
+    return Boolean(existing);
   }
 }

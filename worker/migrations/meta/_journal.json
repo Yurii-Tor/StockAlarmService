@@ -8,6 +8,20 @@
       "when": 1788562554710,
       "tag": "0000_initial_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1791244800000,
+      "tag": "0006_push_device_bindings",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791417600000,
+      "tag": "0007_push_session_bindings",
+      "breakpoints": true
     }
   ]
 }

@@ -4,21 +4,31 @@ Maps the addendum's twelve acceptance criteria (§I) to the requirements that im
 
 **Rule:** a phase is not done until every criterion it claims has a *named, passing* test. Test names are stable and must not be renamed without updating this table.
 
+## Current implementation boundary
+
+The one-shot review scheduler uses the stable
+SQLite-backed DispatcherDO and one nearest-work alarm. The earlier D1 scan/cron/queue
+dispatcher described by the phase plan below is superseded for time reviews by
+[ADR-0008](adr/0008-dispatcher-do-reminders-and-alarms.md). Legacy D1 scheduler tables
+remain in the schema but are not an active copy of T001 state.
+
+The criteria below describe the broader product target. Daily prices and monitoring warnings are covered by the DispatcherDO suite and the browser recovery scenario. See [ADR-0009](adr/0009-daily-price-events.md) for the delivery and audience limits.
+
 ## Acceptance criteria
 
 | # | Criterion (§I) | Requirements | Phase | Proving test |
 |---|---|---|---|---|
-| 1 | `MSFT` search shows company name, NASDAQ, stock type, USD | FR-010–014, FR-021 | 2, 3 | `instruments.test.ts` (API) + manual browser check. **`ac-01` Playwright spec outstanding** |
-| 2 | Selection auto-fills symbol, name, exchange, currency, type, price, quote timestamp/freshness, creation time | FR-020–026 | 2, 3 | `instruments.test.ts` (API) + manual browser check. **`ac-02` Playwright spec outstanding** |
-| 3 | `I bought it` fills date=now, price=quote, fees=0, status=open; all editable | FR-041, FR-043 | 2, 3 | `instruments.test.ts` (API) + manual browser check. **`ac-03` Playwright spec outstanding** |
+| 1 | `MSFT` search shows company name, NASDAQ, stock type, USD | FR-010–014, FR-021 | 2, 3 | `instruments.test.ts` (API) + `ac-01-search-disambiguation.spec.ts` |
+| 2 | Selection auto-fills symbol, name, exchange, currency, type, price, quote timestamp/freshness, creation time | FR-020–026 | 2, 3 | `instruments.test.ts` (API) + `ac-02-prefill.spec.ts` |
+| 3 | `I bought it` fills date=now, price=quote, fees=0, status=open; all editable | FR-041, FR-043 | 2, 3 | `instruments.test.ts` (API) + `ac-03-buy-intent.spec.ts` |
 | 4 ✅ | Item saves with no review date and no push | FR-045, FR-070 | 4 | `portfolio.test.ts` → `saves a watchlist item with no review date and no notification config` — asserts **zero** rows in review_reminders, review_occurrences and notification_events |
-| 5 | Review date with no channels: visible in calendar, no external delivery | FR-072, FR-075, FR-077, FR-079 | 5 | `dispatch.test.ts` → `empty_channels_creates_no_event`; e2e `ac-05-silent-review` |
+| 5 | Review date with no channels: visible in calendar, no external delivery | FR-072, FR-075, FR-077, FR-079 | 5 | Legacy D1/cron tests are superseded. T001 proves a materialized silent occurrence and no event/email in `tests/unit/dispatcher.test.ts`; full calendar scope remains open |
 | 6 | Push only, Email only, In-app only, or any combination | FR-071, FR-080 | 7 | `channel-matrix.test.ts` → parameterized over all 7 non-empty subsets; e2e `ac-06-channel-combinations` |
 | 7 | Separate global defaults per category; a reminder overrides them | FR-077, FR-082, FR-083 | 6 | `channel-resolver.test.ts` → `override_beats_default`, `defaults_are_per_category`; e2e `ac-07-defaults-and-override` |
-| 8 | Email not selectable as active until verified | FR-086, FR-090, FR-091 | 6 | `email-verification-gate.test.ts` → `unverified_email_rejected_by_api`, `dispatcher_skips_unverified`; e2e `ac-08-email-verification-gate` |
+| 8 | Email not selectable as active until verified | FR-086, FR-090, FR-091 | 6 | `tests/unit/dispatcher.test.ts` → `does not send to an unverified address`; T001 route checks are recorded in its acceptance table |
 | 9 | Push+Email creates one event, separate delivery records, independent failure | FR-0A1, FR-0A2, FR-0A3 | 5, 7 | `push-fails-email-delivers.test.ts` → `event_partially_delivered`; e2e `ac-09-independent-channels` |
 | 10 | Push denied/failed: diagnostics identifies it; inbox retains the event | FR-085, FR-087, FR-0A5, FR-0B1 | 7 | `diagnostics.test.ts` → `push_skipped_surfaces_reason`; e2e `ac-10-diagnostics` |
-| 11 | No channels: no external notification, still due/overdue in the UI | FR-072, FR-075, FR-079 | 5 | `occurrence-state.test.ts` → `silent_plan_becomes_overdue`; e2e `ac-11-no-channels-still-due` |
+| 11 | No channels: no external notification, still due/overdue in the UI | FR-072, FR-075, FR-079 | 5 | `tests/unit/dispatcher.test.ts` → `keeps silent plans silent`; item event history displays due occurrences, but overdue calendar scope remains open |
 | 12 | All defaults, timezone, privacy and quiet hours editable in Settings | FR-044, FR-0B0 | 6 | `settings-round-trip.test.ts`; e2e `ac-12-settings-round-trip` |
 
 ## Requirements with no acceptance criterion
@@ -68,7 +78,7 @@ These are binding but not covered by §I, so they need their own tests or they w
 | 2 ✅ | 1, 2, 3 (API) | No test touches a live provider — pinned in `vitest.config.ts`, not left to whether a developer has credentials |
 | 3 ✅ | 1, 2, 3 (UI) | Only quantity is required after choosing "I bought it" — **verified manually in a browser**, not yet by Playwright. See the note below |
 | 4 ✅ | 4 | Item saves with no reminder and no channels |
-| 5 | 5, 11 (+ structural half of 9) | Two concurrent ticks produce exactly one event |
+| 5 | 5, 11 (+ structural half of 9) | Legacy D1/cron plan superseded for one-shot time reviews by T001 and ADR-0008 |
 | 6 | 7, 8, 12 | Email gate enforced at API **and** UI |
 | 7 | 6, 9, 10 | Push failure does not block email; a real iPhone receives a push |
 | 8 | — (hardens 9, 10) | Quiet-hours event: inbox immediate, push deferred, nothing lost |
@@ -78,8 +88,10 @@ These are binding but not covered by §I, so they need their own tests or they w
 
 ## Browser-level tests
 
-`tests/e2e/` runs 14 Playwright specs against **WebKit at an iPhone viewport** —
-the engine and form factor ADR-0005 targets. They run in CI.
+`tests/e2e/` runs Playwright against **WebKit at an iPhone viewport** — the engine and form
+factor ADR-0005 targets. The local suite uses one worker and per-run temporary D1/DO
+storage, fake market data, and console email. T001's full local browser result is recorded
+in its acceptance table; it is not a live-email test.
 
 They found a bug nothing else could have:
 
@@ -116,6 +128,6 @@ Two smaller findings from the same work:
 |---|---|
 | `ac-01-search-disambiguation` | Criterion 1, and §B.1's rule that a duplicate ticker is never auto-selected |
 | `ac-02-prefill` | Criterion 2, plus regressions for the ISO-timestamp and lowercase-asset-type bugs |
-| `ac-03-buy-intent` | Criterion 3 — Save stays disabled until quantity, then unlocks |
+| `ac-03-buy-intent` | Criterion 3 — purchase defaults stay editable and Save unlocks after quantity |
 | `ac-04-save-without-reminder` | Criterion 4 — the screen never asks for a reminder |
 | `thesis-versioning` | FR-054 — version 1 stays readable after a revision |

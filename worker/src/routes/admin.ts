@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { refreshInstrumentDirectory } from '../app/instruments/directory-refresh';
 import { KvInstrumentDirectory } from '../adapters/cache/kv-instrument-directory';
 import { createProvider } from '../adapters/marketdata';
+import { callDispatcher, DispatcherClientError } from '../adapters/durable-objects/dispatcher-client';
 import type { AppContext } from './context';
 import { problem } from './context';
 
@@ -69,4 +70,34 @@ admin.post('/admin/refresh-directory', async (c) => {
   // 502 when the provider failed, so a monitoring check cannot read a failed
   // refresh as a successful one.
   return c.json(report, report.failed ? 502 : 200);
+});
+
+admin.post('/admin/daily-price-providers/:provider/revalidate', async (c) => {
+  const outcome = authorize(c);
+  if (outcome === 'disabled') return problem(c, 404, 'Not Found');
+  if (outcome === 'unauthorized') return problem(c, 401, 'Unauthorized', 'Invalid admin token.');
+
+  const provider = c.req.param('provider');
+  if (!['alpha-vantage', 'alpaca', 'twelvedata', 'finnhub'].includes(provider)) {
+    return problem(c, 422, 'Unsupported provider', 'Choose a configured daily price provider.');
+  }
+  const body = await c.req.json().catch(() => null) as { confirmCorrectedConfiguration?: unknown } | null;
+  if (body?.confirmCorrectedConfiguration !== true) {
+    return problem(c, 422, 'Confirmation required', 'Confirm that the provider configuration was corrected before clearing its denial.');
+  }
+
+  try {
+    const result = await callDispatcher<Record<string, unknown>>(
+      c.env,
+      'revalidate-daily-provider-denial',
+      { provider, confirmCorrectedConfiguration: true, now: c.get('clock').now() },
+    );
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof DispatcherClientError && [400, 409, 422].includes(error.status)) {
+      return problem(c, error.status as 400 | 409 | 422, 'Provider revalidation failed', error.message);
+    }
+    console.error(JSON.stringify({ event: 'admin_provider_revalidation_failed' }));
+    return problem(c, 500, 'Provider revalidation failed', 'The scheduler could not complete provider revalidation.');
+  }
 });

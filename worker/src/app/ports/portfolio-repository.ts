@@ -68,6 +68,7 @@ export interface ItemSummary {
 }
 
 export interface ThesisVersionRecord {
+  id: string;
   versionNo: number;
   body: string;
   changeSummary: string | null;
@@ -76,7 +77,7 @@ export interface ThesisVersionRecord {
 
 export interface ItemDetail extends ItemSummary {
   lots: Array<NewLot & { id: string }>;
-  thesis: { currentVersionNo: number; body: string; versionCount: number } | null;
+  thesis: { currentVersionId: string; currentVersionNo: number; body: string; versionCount: number } | null;
 }
 
 export interface PortfolioRepository {
@@ -99,9 +100,16 @@ export interface PortfolioRepository {
     body: string,
     changeSummary: string | null,
     now: number,
-  ): Promise<{ versionNo: number } | null>;
+  ): Promise<{ versionId: string; versionNo: number } | null>;
 
   listThesisVersions(userId: string, itemId: string): Promise<ThesisVersionRecord[]>;
+
+  /** Reads one immutable version after checking its owner and item association. */
+  getThesisVersion(
+    userId: string,
+    itemId: string,
+    versionId: string,
+  ): Promise<ThesisVersionRecord | null>;
 
   /** Soft delete (FR-058). */
   softDeleteItem(userId: string, itemId: string, now: number): Promise<boolean>;

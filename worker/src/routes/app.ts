@@ -2,12 +2,21 @@ import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
 import { createDb, schema, type Database } from '../adapters/db/client';
 import { createMailer } from '../adapters/email/mailer';
-import { createAuth, describeAuthMethods } from '../adapters/auth';
+import {
+  consumeCapturedEmailSignInMessagesForTest,
+  consumeCapturedMagicLinkUrlForTest,
+  createAuth,
+  describeAuthMethods,
+  handleAuthRequest,
+} from '../adapters/auth';
 import { SystemClock } from '../adapters/time/system-clock';
 import { instruments } from './instruments';
 import { investmentItems } from './investment-items';
 import { admin } from './admin';
+import { reviews } from './reviews';
+import { push } from './push';
 import type { AppContext } from './context';
+import { problem } from './context';
 
 export const api = new Hono<AppContext>();
 
@@ -18,8 +27,9 @@ api.use('*', async (c, next) => {
   c.set('db', db);
   c.set('mailer', mailer);
   c.set('clock', new SystemClock());
-  c.set('auth', createAuth(db, c.env, mailer));
+  c.set('auth', createAuth(db, c.env, mailer, c.env.DB));
   await next();
+  c.header('cache-control', 'no-store');
 });
 
 // ---------------------------------------------------------------------------
@@ -102,7 +112,92 @@ api.get('/health/ready', async (c) => {
 // Auth (Better Auth owns everything under /auth)
 // ---------------------------------------------------------------------------
 
-api.on(['GET', 'POST'], '/auth/*', (c) => c.get('auth').handler(c.req.raw));
+function safeCallbackURL(value: unknown, baseURL: string): string | null {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
+    return null;
+  }
+  try {
+    const base = new URL(baseURL);
+    const target = new URL(value, base);
+    if (target.origin !== base.origin) return null;
+    return target.pathname + target.search + target.hash;
+  } catch {
+    return null;
+  }
+}
+
+api.get('/auth/methods', (c) => c.json(describeAuthMethods(c.env, c.get('mailer'))));
+
+api.on(['GET', 'POST'], '/auth/*', async (c) => {
+  const path = new URL(c.req.url).pathname;
+  const auth = c.get('auth');
+  if (c.req.method === 'POST' &&
+      (path.endsWith('/auth/sign-in/magic-link') ||
+       path.endsWith('/auth/sign-in/social') ||
+       path.endsWith('/auth/email-sign-in/request'))) {
+    const body = await c.req.raw.clone().json().catch(() => null) as Record<string, unknown> | null;
+    if (body) {
+      const normalizedBody = { ...body };
+      let changed = false;
+      for (const field of ['callbackURL', 'errorCallbackURL'] as const) {
+        if (!Object.hasOwn(body, field)) continue;
+        const callbackURL = safeCallbackURL(body[field], c.env.APP_BASE_URL);
+        if (!callbackURL) {
+          return c.json({ message: `A same-origin path is required for ${field}.` }, 422);
+        }
+        normalizedBody[field] = callbackURL;
+        changed = true;
+      }
+      if (changed) {
+        const headers = new Headers(c.req.raw.headers);
+        headers.set('content-type', 'application/json');
+        const request = new Request(c.req.raw, {
+          headers,
+          body: JSON.stringify(normalizedBody),
+        });
+        return handleAuthRequest(auth, request);
+      }
+    }
+  }
+  return handleAuthRequest(auth, c.req.raw);
+});
+
+api.post('/__test/dispatcher/:action', async (c) => {
+  if (c.env.DISPATCHER_TEST_MODE !== 'true' || !c.env.ADMIN_TOKEN ||
+      c.req.header('authorization') !== `Bearer ${c.env.ADMIN_TOKEN}`) {
+    return problem(c, 404, 'Not Found', 'No such route.');
+  }
+  const id = c.env.DISPATCHER.idFromName('stockalarm-personal-scheduler-v1');
+  const stub = c.env.DISPATCHER.get(id);
+  const body = await c.req.raw.clone().arrayBuffer();
+  return stub.fetch(new Request(`https://dispatcher.internal/__test/${c.req.param('action')}`, {
+    method: 'POST',
+    headers: { authorization: c.req.header('authorization') ?? '', 'content-type': c.req.header('content-type') ?? 'application/json' },
+    body,
+  }));
+});
+
+api.post('/__test/magic-link/consume', (c) => {
+  if (c.env.DISPATCHER_TEST_MODE !== 'true' || !c.env.ADMIN_TOKEN ||
+      c.req.header('authorization') !== `Bearer ${c.env.ADMIN_TOKEN}`) {
+    return problem(c, 404, 'Not Found', 'No such route.');
+  }
+  const url = consumeCapturedMagicLinkUrlForTest();
+  if (!url) return problem(c, 404, 'Not Found', 'No captured magic link.');
+  return c.json({ url }, 200, { 'cache-control': 'no-store' });
+});
+
+api.post('/__test/email-sign-in/consume', (c) => {
+  if (c.env.DISPATCHER_TEST_MODE !== 'true' || !c.env.ADMIN_TOKEN ||
+      c.req.header('authorization') !== `Bearer ${c.env.ADMIN_TOKEN}`) {
+    return problem(c, 404, 'Not Found', 'No such route.');
+  }
+  return c.json(
+    { messages: consumeCapturedEmailSignInMessagesForTest() },
+    200,
+    { 'cache-control': 'no-store' },
+  );
+});
 
 // ---------------------------------------------------------------------------
 // Current user
@@ -134,7 +229,10 @@ async function ensureUserSettings(db: Database, userId: string, now: number) {
 }
 
 api.get('/me', async (c) => {
-  const session = await c.get('auth').api.getSession({ headers: c.req.raw.headers });
+  const session = await c.get('auth').api.getSession({
+    headers: c.req.raw.headers,
+    query: { disableCookieCache: true, disableRefresh: true },
+  });
 
   if (!session?.user) {
     return c.json(
@@ -194,6 +292,8 @@ api.get('/me', async (c) => {
 
 api.route('/', instruments);
 api.route('/', investmentItems);
+api.route('/', reviews);
+api.route('/push', push);
 api.route('/', admin);
 
 // ---------------------------------------------------------------------------

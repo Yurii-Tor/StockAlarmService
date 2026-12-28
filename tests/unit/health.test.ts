@@ -50,4 +50,28 @@ describe('phase 0 scaffold', () => {
     expect(response.status).toBe(404);
     expect(response.headers.get('content-type')).toContain('application/problem+json');
   });
+
+  it('rejects off-origin magic-link and social callback URLs', async () => {
+    for (const path of ['/api/v1/auth/sign-in/magic-link', '/api/v1/auth/sign-in/social']) {
+      const request = new Request(`http://localhost${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'person@example.test', provider: 'google', callbackURL: 'https://outside.example/path' }),
+      });
+      const ctx = createExecutionContext();
+      const response = await worker.fetch(request, env as never, ctx);
+      await waitOnExecutionContext(ctx);
+      expect(response.status).toBe(422);
+    }
+  });
+
+  it('reports the fake test mailer as unconfigured and hides unavailable OAuth', async () => {
+    const envWithoutOAuth = { ...env, GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
+    const response = await worker.fetch(new Request('http://localhost/api/v1/auth/methods'), envWithoutOAuth as never, createExecutionContext());
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      magicLink: { transport: 'fake', transportConfigured: false },
+      google: { available: false },
+    });
+  });
 });

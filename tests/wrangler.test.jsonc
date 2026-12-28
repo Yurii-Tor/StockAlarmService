@@ -1,0 +1,41 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "stockalarm-tests",
+  "main": "../worker/src/index.ts",
+  "compatibility_date": "2026-08-22",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stockalarm-test-only",
+      "database_id": "00000000-0000-0000-0000-000000000001",
+      "migrations_dir": "../worker/migrations"
+    }
+  ],
+  "kv_namespaces": [{ "binding": "CACHE", "id": "00000000000000000000000000000001" }],
+  "durable_objects": {
+    "bindings": [{ "name": "DISPATCHER", "class_name": "DispatcherDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DispatcherDO"] }],
+  "queues": {
+    "producers": [{ "binding": "DELIVERY_QUEUE", "queue": "stockalarm-test-delivery" }],
+    "consumers": [{
+      "queue": "stockalarm-test-delivery",
+      "max_batch_size": 10,
+      "max_batch_timeout": 5,
+      "max_retries": 5,
+      "dead_letter_queue": "stockalarm-test-delivery-dlq"
+    }]
+  },
+  "triggers": { "crons": [] },
+  "vars": {
+    "APP_BASE_URL": "http://localhost:4321",
+    "MARKET_DATA_PROVIDER": "fake",
+    "DAILY_PRICE_DATA_PROVIDER": "fake",
+    "PRICE_EVENTS_LIVE_ENABLED": "false",
+    "PRICE_EVENTS_SPLIT_COVERAGE_VERIFIED": "false",
+    "PRICE_EVENTS_DISPLAY_RIGHTS_VERIFIED": "false",
+    "EMAIL_TRANSPORT": "fake",
+    "DISPATCHER_TEST_MODE": "true"
+  }
+}

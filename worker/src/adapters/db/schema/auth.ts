@@ -1,4 +1,5 @@
 import { sqliteTable, text, integer, index, uniqueIndex, check } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
 import { instant, authInstant, localTime, id, timestamps, authTimestamps, oneOf } from './_shared';
 
 /**
@@ -59,6 +60,10 @@ export const accounts = sqliteTable(
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    // Better Auth 1.7 keys external identities by issuer + account ID.
+    // The default supports rows created by older Workers during a rollout;
+    // migration 0004 backfills the rows already present.
+    issuer: text('issuer').notNull().default(''),
     accountId: text('account_id').notNull(),
     providerId: text('provider_id').notNull(),
     accessToken: text('access_token'),
@@ -71,6 +76,9 @@ export const accounts = sqliteTable(
     ...authTimestamps,
   },
   (t) => [
+    uniqueIndex('ux_accounts_issuer_account').on(t.issuer, t.accountId),
+    // Keep the previous key as well so older Worker versions remain compatible
+    // while an auth-only release is rolled out or rolled back.
     uniqueIndex('ux_accounts_provider_account').on(t.providerId, t.accountId),
     index('ix_accounts_user').on(t.userId),
   ],
@@ -86,6 +94,56 @@ export const verifications = sqliteTable(
     ...authTimestamps,
   },
   (t) => [index('ix_verifications_identifier').on(t.identifier)],
+);
+
+/**
+ * The code and email link issued by one deliberate email sign-in request.
+ * Verification material is keyed-hashed; a raw six-digit code is never stored.
+ */
+export const authEmailSignInChallenges = sqliteTable(
+  'auth_email_signin_challenges',
+  {
+    id: text('id').primaryKey(),
+    addressHash: text('address_hash').notNull(),
+    email: text('email').notNull(),
+    codeHash: text('code_hash').notNull(),
+    linkTokenHash: text('link_token_hash').notNull(),
+    callbackPath: text('callback_path').notNull(),
+    status: text('status').notNull().default('active'),
+    failedAttempts: integer('failed_attempts').notNull().default(0),
+    createdAt: instant('created_at').notNull(),
+    expiresAt: instant('expires_at').notNull(),
+    consumedAt: instant('consumed_at'),
+  },
+  (t) => [
+    uniqueIndex('ux_auth_email_signin_link_token').on(t.linkTokenHash),
+    uniqueIndex('ux_auth_email_signin_active_address')
+      .on(t.addressHash)
+      .where(sql`${t.status} = 'active'`),
+    index('ix_auth_email_signin_expiry').on(t.expiresAt),
+    check('ck_auth_email_signin_status', oneOf('status', [
+      'active', 'consumed', 'superseded', 'locked', 'expired', 'delivery_failed',
+    ])),
+    check('ck_auth_email_signin_attempts', sql`${t.failedAttempts} between 0 and 5`),
+  ],
+);
+
+/** Durable address and Cloudflare-client-IP request buckets shared by Worker instances. */
+export const authEmailSignInRateLimits = sqliteTable(
+  'auth_email_signin_rate_limits',
+  {
+    keyHash: text('key_hash').primaryKey(),
+    bucketType: text('bucket_type').notNull(),
+    windowStartedAt: instant('window_started_at').notNull(),
+    requestCount: integer('request_count').notNull(),
+    lastSentAt: instant('last_sent_at').notNull(),
+    expiresAt: instant('expires_at').notNull(),
+  },
+  (t) => [
+    index('ix_auth_email_signin_rate_expiry').on(t.expiresAt),
+    check('ck_auth_email_signin_rate_type', oneOf('bucket_type', ['email', 'ip'])),
+    check('ck_auth_email_signin_rate_count', sql`${t.requestCount} >= 1`),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -189,14 +247,11 @@ export const notificationEmailAddresses = sqliteTable(
 // §E.2 "Registered devices" / §G.3 POST /devices/register
 // ---------------------------------------------------------------------------
 
-/**
- * Note the addressing model: we target OneSignal by `include_aliases.
- * external_id` (which is our own `users.id`), NOT by subscription id.
- * So this table exists for the device list, the diagnostics screen and
- * acceptance criterion 10 — not for routing (ADR-0005).
- */
-export const pushSubscriptions = sqliteTable(
-  'push_subscriptions',
+/** Server-session ownership for provider-issued subscriptions. We never set
+ * a OneSignal external_id alias from the Web SDK; delivery targets only these
+ * server-held subscription IDs (ADR-0005, T005). */
+export const pushDeviceBindings = sqliteTable(
+  'push_device_bindings',
   {
     id: id(),
     userId: text('user_id')
@@ -204,25 +259,48 @@ export const pushSubscriptions = sqliteTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     provider: text('provider').notNull().default('onesignal'),
     providerSubscriptionId: text('provider_subscription_id').notNull(),
-    externalId: text('external_id').notNull(),
+    /** The Better Auth session that established this provider subscription. */
+    sessionId: text('session_id'),
+    /** SHA-256 of the server-issued HttpOnly installation cookie. */
+    installationKeyHash: text('installation_key_hash'),
     platform: text('platform'),
     userAgent: text('user_agent'),
     label: text('label'),
-    permissionState: text('permission_state').notNull().default('default'),
+    permissionState: text('permission_state').notNull().default('granted'),
     isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
     lastSeenAt: instant('last_seen_at'),
     revokedAt: instant('revoked_at'),
     ...timestamps,
   },
   (t) => [
-    uniqueIndex('ux_push_subscription_provider').on(t.provider, t.providerSubscriptionId),
-    index('ix_push_subscriptions_user').on(t.userId),
+    uniqueIndex('ux_push_device_binding_provider').on(t.provider, t.providerSubscriptionId),
+    index('ix_push_device_bindings_user').on(t.userId, t.isActive),
+    index('ix_push_device_bindings_session').on(t.sessionId, t.isActive),
     check(
-      'ck_push_permission_state',
-      oneOf('permission_state', ['granted', 'denied', 'default']),
+      'ck_push_device_binding_permission_state',
+      oneOf('permission_state', ['granted']),
     ),
-    // `platform` is nullable; a CHECK only fails on FALSE, and `null in (...)`
-    // is NULL, so unknown platforms are permitted while wrong ones are not.
-    check('ck_push_platform', oneOf('platform', ['ios_web', 'android_web', 'desktop_web'])),
+    check('ck_push_device_binding_platform', oneOf('platform', ['ios_web', 'android_web', 'desktop_web'])),
+  ],
+);
+
+/**
+ * A monotonic fence for subscription registrations made during one auth
+ * session. Detach increments it so an already queued registration cannot
+ * resurrect a subscription after logout or disable.
+ */
+export const pushSessionStates = sqliteTable(
+  'push_session_states',
+  {
+    sessionId: text('session_id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    generation: integer('generation').notNull().default(0),
+    updatedAt: instant('updated_at').notNull(),
+  },
+  (t) => [
+    index('ix_push_session_states_user').on(t.userId),
+    check('ck_push_session_state_generation', sql`${t.generation} >= 0`),
   ],
 );

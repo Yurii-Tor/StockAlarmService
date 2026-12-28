@@ -30,10 +30,17 @@
 }
 
 body {
+  min-height: 100dvh;
+  padding-bottom: env(safe-area-inset-bottom);
   background: var(--color-surface);
   color: var(--color-ink);
   font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Keep a BFCache snapshot private until its HttpOnly session is revalidated. */
+html[data-session-restore='pending'] body {
+  visibility: hidden;
 }
 
 /* Tabular figures everywhere a price or quantity appears: proportional

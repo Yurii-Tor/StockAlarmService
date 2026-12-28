@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { resetDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
+import { assertIsolatedDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
 
 /**
  * Acceptance criterion 4: an item saves with no review date and no push.
@@ -12,9 +12,9 @@ import { resetDatabase, seedDirectory, signIn, uniqueEmail } from './helpers';
  */
 test.describe('AC-04: saving needs no reminder', () => {
   test.beforeAll(async ({ baseURL }) => {
-    // Once per file: the reset and the directory refresh are both idempotent,
-    // and per-user scoping keeps tests from seeing each other's items.
-    resetDatabase();
+    // Each run has a new temporary Worker store; unique users keep this file's
+    // cases independent while the shared directory is seeded once.
+    assertIsolatedDatabase();
     await seedDirectory(baseURL!);
   });
 
@@ -38,6 +38,12 @@ test.describe('AC-04: saving needs no reminder', () => {
 
     // It is a watchlist entry, so no position is recorded.
     await expect(page.getByText('Watching — no position recorded.')).toBeVisible();
+
+    // DELETE returns 204; the browser client must treat that as success and
+    // return to the portfolio without trying to parse an empty JSON body.
+    await page.getByTestId('delete-item').click();
+    await expect(page).toHaveURL('/');
+    await expect(page.getByTestId('add-investment')).toBeVisible();
   });
 
   test('saves a purchase with a thesis and no reminder', async ({ page }) => {

@@ -1,6 +1,6 @@
 {
   "name": "stockalarm-service",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,20 +12,21 @@
     "web"
   ],
   "scripts": {
-    "dev": "wrangler dev --config .wrangler.dev.json --port 4321 --local --ip 127.0.0.1",
+    "dev": "node scripts/run-dev.mjs",
     "build": "npm run build --workspace web",
-    "deploy": "npm run build && wrangler deploy",
+    "deploy": "node scripts/deploy-production.mjs",
+    "test:deploy": "node --test scripts/release-production.test.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "probe:alpha-vantage": "tsx scripts/probe-alpha-vantage.ts",
     "lint": "eslint .",
     "typecheck": "tsc --build --pretty",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply stockalarm --local",
     "db:migrate:remote": "wrangler d1 migrations apply stockalarm --remote",
     "cf-typegen": "wrangler types",
-    "test:e2e:ui": "playwright test --ui",
-    "predev": "node scripts/dev-config.mjs"
+    "test:e2e:ui": "node scripts/run-e2e.mjs --ui"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.22.0",
@@ -37,6 +38,7 @@
     "eslint": "^10.9.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.69.0",
+    "tsx": "^4.23.13",
     "vitest": "~4.1.11",
     "wrangler": "^4.129.0"
   },

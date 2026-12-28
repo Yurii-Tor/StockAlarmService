@@ -20,6 +20,7 @@ export function Dashboard({ me }: { me: Me }) {
       <header className="mb-6">
         <h1 className="text-xl font-semibold">Portfolio</h1>
         <p className="text-xs text-(--color-ink-muted)">{me.user.email}</p>
+        <Link to="/settings/email" className="mt-2 inline-block text-xs underline">Reminder email settings</Link>
       </header>
 
       <Link

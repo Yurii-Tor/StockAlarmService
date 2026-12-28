@@ -1,0 +1,76 @@
+{
+  "description": "Locally authored test responses. The asset ID, corporate action and prices are invented.",
+  "asset": {
+    "status": 200,
+    "response": {
+      "id": "00000000-0000-4000-8000-0000000000a1",
+      "name": "Apple Inc. Common Stock",
+      "symbol": "AAPL",
+      "exchange": "NASDAQ",
+      "class": "us_equity",
+      "status": "active"
+    }
+  },
+  "bars": {
+    "pages": [
+      {
+        "status": 200,
+        "response": {
+          "bars": {
+            "AAPL": [
+              { "t": "2026-10-01T04:00:00Z", "o": "100", "h": "104.1256", "l": "98.75", "c": "103.25" },
+              { "t": "2026-10-02T04:00:00Z", "o": "103.25", "h": "105.5", "l": "102", "c": "104.75" }
+            ]
+          },
+          "next_page_token": null
+        }
+      }
+    ],
+    "paginationComplete": true,
+    "requestCoverage": {
+      "feed": "sip",
+      "adjustment": "raw",
+      "currency": "USD",
+      "start": "2026-10-01",
+      "end": "2026-10-02",
+      "timeframe": "1Day"
+    }
+  },
+  "corporateActions": {
+    "pages": [
+      {
+        "status": 200,
+        "response": {
+          "corporate_actions": {
+            "forward_splits": [
+              {
+                "id": "synthetic-prior-forward-split",
+                "symbol": "AAPL",
+                "process_date": "2024-03-04",
+                "ex_date": "2024-03-06",
+                "old_rate": "1",
+                "new_rate": "3",
+                "cusip": "TEST00001"
+              }
+            ]
+          },
+          "next_page_token": null
+        }
+      }
+    ],
+    "paginationComplete": true,
+    "requestCoverage": {
+      "types": ["forward_split", "reverse_split", "unit_split"],
+      "region": "us",
+      "processDateStart": "1970-01-01",
+      "processDateEnd": "2026-10-05",
+      "dataQuality": "complete"
+    }
+  },
+  "accounting": {
+    "rawResponseBodiesRetained": false,
+    "credentialsRetained": false,
+    "authHeadersRetained": false,
+    "opaqueTokensRetained": false
+  }
+}

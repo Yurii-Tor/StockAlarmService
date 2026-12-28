@@ -8,6 +8,8 @@ import { schema } from '../adapters/db/client';
 import { eq, isNull, or } from 'drizzle-orm';
 import type { AppContext } from './context';
 import { problem, requireSession } from './context';
+import { MAX_THESIS_LENGTH } from '@stockalarm/shared';
+import { callDispatcher } from '../adapters/durable-objects/dispatcher-client';
 
 /**
  * Portfolio: items, lots and thesis (§5 of the consolidated spec).
@@ -94,14 +96,27 @@ investmentItems.delete('/investment-items/:id', async (c) => {
   if (!session) return problem(c, 401, 'Unauthorized', 'Sign in to delete this item.');
 
   const repo = new D1PortfolioRepository(c.env.DB);
-  const deleted = await repo.softDeleteItem(
-    session.user.id,
-    c.req.param('id'),
-    c.get('clock').now(),
-  );
-  if (!deleted) return problem(c, 404, 'Not Found', 'No such item.');
+  const itemId = c.req.param('id');
+  const item = await repo.getItem(session.user.id, itemId);
+  if (!item) return problem(c, 404, 'Not Found', 'No such item.');
 
-  return c.body(null, 204);
+  let deletion: { deleted: boolean; inFlight: number };
+  try {
+    // Tombstone the scheduler first. Once this transaction commits, an email
+    // not already claimed for sending cannot cross the provider boundary.
+    deletion = await callDispatcher(c.env, 'delete-item', {
+      ownerId: session.user.id,
+      itemId,
+      now: c.get('clock').now(),
+    });
+  } catch {
+    return problem(c, 500, 'Scheduler Error', 'The item was not deleted because its reminders could not be stopped. Try again.');
+  }
+
+  const deleted = await repo.softDeleteItem(session.user.id, itemId, c.get('clock').now());
+  if (!deleted) return problem(c, 500, 'Delete Incomplete', 'The reminders were stopped, but the item could not be hidden. Try again.');
+
+  return c.body(null, 204, { 'x-email-in-flight': String(deletion.inFlight) });
 });
 
 /**
@@ -120,8 +135,13 @@ investmentItems.put('/investment-items/:id/thesis', async (c) => {
     changeSummary?: string | null;
   } | null;
 
-  const text = body?.body?.trim();
-  if (!text) return problem(c, 422, 'Unprocessable Entity', 'A thesis body is required.');
+  const text = body?.body;
+  if (typeof text !== 'string' || !text.trim()) {
+    return problem(c, 422, 'Unprocessable Entity', 'A strategy body is required.');
+  }
+  if (text.length > MAX_THESIS_LENGTH) {
+    return problem(c, 422, 'Unprocessable Entity', `Strategy text must be ${MAX_THESIS_LENGTH.toLocaleString()} characters or fewer.`);
+  }
 
   const repo = new D1PortfolioRepository(c.env.DB);
   const result = await repo.addThesisVersion(
